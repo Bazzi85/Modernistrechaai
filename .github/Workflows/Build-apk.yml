@@ -1,0 +1,5 @@
+Name: build apk
+On:
+  Push
+    Branches:
+      - main

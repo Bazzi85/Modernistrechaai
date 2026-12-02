@@ -1,37 +1,45 @@
 name: Build APK
-
 on:
   push:
     branches: [main]
   workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v6
-
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.13'
-
-      - name: Extract and build Android APK
+      - name: Extract and fix Android project
         run: |
           mkdir -p "$RUNNER_TEMP/project"
           unzip -o ModerniStrechaAI_0.2_GitHub.zip -d "$RUNNER_TEMP/project"
+          python3 - <<'PY'
+          import pathlib
+          import os
+          import re
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "project"
+          p = next(root.rglob("RokidBridge.java"))
+          s = p.read_text()
+          pattern = r'try\s*\(\s*DexFile\s+dex\s*=\s*new\s+DexFile\(\s*a\.getApplicationInfo\(\)\.sourceDir\s*\)\s*\)\s*\{'
+          replacement = 'DexFile dex=new DexFile(a.getApplicationInfo().sourceDir);try(java.io.Closeable ignored=dex::close){'
+          s, count = re.subn(pattern, replacement, s)
+          assert count == 1, "Expected DexFile code not found"
+          p.write_text(s)
+          print("RokidBridge.java fixed")
+          PY
+      - name: Build Android APK
+        run: |
           SETTINGS=$(find "$RUNNER_TEMP/project" -name settings.gradle -type f -print -quit)
           test -n "$SETTINGS"
           cd "$(dirname "$SETTINGS")"
-          test -d app
           if [ -f gradlew ]; then
             bash gradlew :app:assembleDebug
           else
@@ -39,7 +47,6 @@ jobs:
           fi
           mkdir -p "$RUNNER_TEMP/apk"
           cp app/build/outputs/apk/debug/*.apk "$RUNNER_TEMP/apk/"
-
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:

@@ -1,0 +1,8 @@
+.gradle/
+**/build/
+local.properties
+.env
+*.jks
+credentials.json
+token.json
+__pycache__/

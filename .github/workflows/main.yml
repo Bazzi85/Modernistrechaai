@@ -24,17 +24,25 @@ jobs:
         with:
           gradle-version: '8.13'
 
-      - name: Build Android APK
+      - name: Extract and build Android APK
         run: |
+          mkdir -p "$RUNNER_TEMP/project"
+          unzip -o ModerniStrechaAI_0.2_GitHub.zip -d "$RUNNER_TEMP/project"
+          SETTINGS=$(find "$RUNNER_TEMP/project" -name settings.gradle -type f -print -quit)
+          test -n "$SETTINGS"
+          cd "$(dirname "$SETTINGS")"
+          test -d app
           if [ -f gradlew ]; then
-            bash gradlew assembleDebug
+            bash gradlew :app:assembleDebug
           else
-            gradle assembleDebug
+            gradle :app:assembleDebug
           fi
+          mkdir -p "$RUNNER_TEMP/apk"
+          cp app/build/outputs/apk/debug/*.apk "$RUNNER_TEMP/apk/"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: ModerniStrechaAI-APK
-          path: app/build/outputs/apk/debug/*.apk
+          path: ${{ runner.temp }}/apk/*.apk
           if-no-files-found: error

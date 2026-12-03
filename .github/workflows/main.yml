@@ -1,5 +1,5 @@
-
 name: Build APK
+
 on:
   push:
     branches: [main]
@@ -11,6 +11,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v6
 
@@ -23,7 +24,7 @@ jobs:
         with:
           gradle-version: '8.13'
 
-      - name: Extract and fix Android project
+      - name: Extract and update Android project
         run: |
           mkdir -p "$RUNNER_TEMP/project"
           unzip -o ModerniStrechaAI_0.2_GitHub.zip -d "$RUNNER_TEMP/project"
@@ -31,38 +32,39 @@ jobs:
           python3 - <<'PY'
           import pathlib
           import os
-          import re
           import shutil
 
           root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "project"
           repo = pathlib.Path(os.environ["GITHUB_WORKSPACE"])
 
-          source = repo / "MainActivity.java"
-          assert source.is_file(), "Updated MainActivity.java not found"
+          files = {
+              "MainActivity.java": "restoreServerToken()",
+              "RokidBridge.java": "isRequiredHiRokidInstalled"
+          }
 
-          targets = list(root.rglob("MainActivity.java"))
-          assert len(targets) == 1, "Expected exactly one MainActivity.java"
+          for filename, marker in files.items():
+              source = repo / filename
+              assert source.is_file(), f"Missing {filename}"
 
-          assert "restoreServerToken()" in source.read_text(), "Token fix missing"
+              targets = list(root.rglob(filename))
+              assert len(targets) == 1, f"Expected one {filename}"
 
-          shutil.copyfile(source, targets[0])
-          assert source.read_bytes() == targets[0].read_bytes()
-          print("Updated MainActivity.java copied successfully")
+              assert marker in source.read_text(), f"Update missing in {filename}"
 
-          p = next(root.rglob("RokidBridge.java"))
-          s = p.read_text()
-          pattern = r'try\s*\(\s*DexFile\s+dex\s*=\s*new\s+DexFile\(\s*a\.getApplicationInfo\(\)\.sourceDir\s*\)\s*\)\s*\{'
-          replacement = 'DexFile dex=new DexFile(a.getApplicationInfo().sourceDir);try(java.io.Closeable ignored=dex::close){'
-          s, count = re.subn(pattern, replacement, s)
-          assert count == 1, "Expected DexFile code not found"
-          p.write_text(s)
-          print("RokidBridge.java fixed")
+              shutil.copyfile(source, targets[0])
+
+              assert source.read_bytes() == targets[0].read_bytes()
+
+              print(f"Updated {filename} copied successfully")
+
+          print("Android project updated successfully")
           PY
 
       - name: Build Android APK
         run: |
           SETTINGS=$(find "$RUNNER_TEMP/project" -name settings.gradle -type f -print -quit)
           test -n "$SETTINGS"
+
           cd "$(dirname "$SETTINGS")"
 
           if [ -f gradlew ]; then

@@ -1,0 +1,36 @@
+name: Rokid SDK Check
+
+on:
+  push:
+    branches: [rokid-0.4]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Download Rokid SDK
+        run: |
+          curl -fL --retry 3 \
+            "https://maven.rokid.com/repository/maven-public/com/rokid/cxr/client-l/1.1.2/client-l-1.1.2.aar" \
+            -o rokid.aar
+
+      - name: Verify SDK API
+        run: |
+          unzip -o rokid.aar classes.jar
+          jar tf classes.jar > classes.txt
+          grep -E 'CxrSessionManager|GlassPermission|SessionConfig|Authorization' classes.txt
+          while IFS= read -r cls; do
+            cls="${cls%.class}"
+            cls="${cls//\//.}"
+            javap -public -classpath classes.jar "$cls"
+          done < <(grep -E '/(CxrSessionManager|GlassPermission|SessionConfig|AuthorizationResult)\.class$' classes.txt)

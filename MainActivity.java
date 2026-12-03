@@ -1,18 +1,80 @@
 package cz.modernistrecha.ai;
-
 import android.app.*; import android.os.*; import android.content.*; import android.content.pm.PackageManager; import android.database.Cursor; import android.graphics.*; import android.net.Uri; import android.provider.CalendarContract; import android.speech.RecognizerIntent; import android.speech.tts.TextToSpeech; import android.util.Base64; import android.widget.*; import android.view.*;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import java.security.KeyStore;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 import org.json.*; import java.io.*; import java.net.*; import java.nio.charset.StandardCharsets; import java.time.*; import java.util.*; import java.util.concurrent.*;
-
 public class MainActivity extends Activity {
  LinearLayout panel; EditText input, job, endpoint, secret; TextView output; ImageView preview; TextToSpeech tts; boolean speechReady=false; byte[] photo; RokidBridge rokid; ExecutorService executor=Executors.newSingleThreadExecutor(); String mode="ai";
+ private static final String TOKEN_KEY_ALIAS="modernistrecha_server_token_v1";
+ private static final String TOKEN_CIPHERTEXT="server_token_ciphertext_v1";
+ private static final String TOKEN_IV="server_token_iv_v1";
  @Override public void onCreate(Bundle b){super.onCreate(b); getWindow().setStatusBarColor(0xff12392d); getWindow().setNavigationBarColor(0xff12392d);
  ScrollView scroll=new ScrollView(this); scroll.setFillViewport(true); panel=new LinearLayout(this); panel.setOrientation(1); panel.setPadding(24,40,24,32); panel.setBackgroundColor(0xff14231e); scroll.addView(panel); setContentView(scroll);
  label("MODERNÍ STŘECHA / AI",26); label("Pracovní asistent • verze 0.2",16); job=field("Zakázka / adresa", ""); input=field("Dotaz, text deníku nebo e-mailu", ""); input.setMinLines(3); output=label("Připraveno. Nejprve nastav server a připoj brýle.",17);
  button("Mluvit česky → AI",()->listen("ai")); button("Odeslat dotaz AI",()->ask(false)); button("Připojit brýle Rokid (experimentální)",()->rokid.authorize()); button("Vyfotit brýlemi",()->rokid.capture()); button("Zvolit fotku z telefonu / Hi Rokid",()->pickPhoto()); preview=new ImageView(this); preview.setAdjustViewBounds(true); panel.addView(preview); button("Uložit fotografii k zakázce",()->savePhoto()); button("Analyzovat fotku pomocí AI",()->ask(true));
  label("Stavební deník",21); button("Nadiktovat záznam",()->listen("diary")); button("Uložit text do deníku",()->saveDiary()); button("Zobrazit deník zakázky",()->showDiary()); button("Exportovat deník TXT",()->exportDiary());
  label("Kalendář a Gmail",21); button("Dnešní události – Moderní střecha",()->calendar()); button("Přidat událost do kalendáře",()->addEvent()); button("Načíst nepřečtené e-maily",()->request("/mail",new JSONObject(),false)); button("Připravit e-mail v Gmailu",()->draft());
- label("Připojení k soukromému serveru",21); endpoint=field("https://tvuj-server.example",getPreferences(0).getString("server","")); secret=field("Přístupový token serveru",""); secret.setInputType(129); button("Uložit adresu serveru",()->{getPreferences(0).edit().putString("server",endpoint.getText().toString().trim()).apply(); say("Adresa uložena. Token zůstává pouze v paměti.",false);});
+ label("Připojení k soukromému serveru",21); endpoint=field("https://tvuj-server.example",getPreferences(0).getString("server","")); secret=field("Přístupový token serveru", ""); secret.setInputType(129); secret.setSaveEnabled(false);
+ if(Build.VERSION.SDK_INT>=26)secret.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+ button("Uložit adresu a přístupový token",()->saveServerSettings());
+ restoreServerToken();
  tts=new TextToSpeech(this,status->{if(status==TextToSpeech.SUCCESS){int r=tts.setLanguage(new Locale("cs","CZ")); speechReady=r>=0;}}); rokid=new RokidBridge(this);
+ }
+ // The encryption key stays in Android Keystore. Only ciphertext and IV are persisted.
+ private SecretKey tokenKey(boolean create) throws Exception {
+  KeyStore ks=KeyStore.getInstance("AndroidKeyStore"); ks.load(null);
+  if(ks.containsAlias(TOKEN_KEY_ALIAS)){
+   java.security.Key key=ks.getKey(TOKEN_KEY_ALIAS,null);
+   if(!(key instanceof SecretKey))throw new IOException("Neplatný šifrovací klíč.");
+   return (SecretKey)key;
+  }
+  if(!create)throw new IOException("Šifrovací klíč není dostupný.");
+  KeyGenerator kg=KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore");
+  kg.init(new KeyGenParameterSpec.Builder(TOKEN_KEY_ALIAS,KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT).setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build());
+  return kg.generateKey();
+ }
+ private void saveServerSettings(){
+  String base=endpoint.getText().toString().trim().replaceAll("/+$", "");
+  String token=secret.getText().toString().trim();
+  try{
+   URI uri=new URI(base);
+   if(!"https".equalsIgnoreCase(uri.getScheme())||uri.getHost()==null||uri.getRawUserInfo()!=null||uri.getRawQuery()!=null||uri.getRawFragment()!=null)throw new IllegalArgumentException();
+  }catch(Exception e){say("Zadej platnou HTTPS adresu serveru bez přihlašovacích údajů, parametrů a fragmentu.",false);return;}
+  if(token.isEmpty()){say("Zadej přístupový token serveru.",false);return;}
+  try{
+   Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+   cipher.init(Cipher.ENCRYPT_MODE,tokenKey(true));
+   cipher.updateAAD(base.getBytes(StandardCharsets.UTF_8));
+   byte[] encrypted=cipher.doFinal(token.getBytes(StandardCharsets.UTF_8));
+   boolean saved=getPreferences(0).edit().putString("server",base)
+    .putString(TOKEN_CIPHERTEXT,Base64.encodeToString(encrypted,Base64.NO_WRAP))
+    .putString(TOKEN_IV,Base64.encodeToString(cipher.getIV(),Base64.NO_WRAP)).commit();
+   if(!saved)throw new IOException("Nastavení se nepodařilo zapsat.");
+   endpoint.setText(base);
+   say("Adresa a token byly bezpečně uloženy. Můžeš otestovat AI.",false);
+  }catch(Exception e){say("Nastavení se nepodařilo bezpečně uložit. Zkus to znovu.",false);}
+ }
+ private void restoreServerToken(){
+  SharedPreferences prefs=getPreferences(0);
+  String encrypted=prefs.getString(TOKEN_CIPHERTEXT,null);
+  String iv=prefs.getString(TOKEN_IV,null);
+  if(encrypted==null&&iv==null)return;
+  try{
+   if(encrypted==null||iv==null)throw new IOException("Neúplné nastavení.");
+   String base=prefs.getString("server", "");
+   Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+   cipher.init(Cipher.DECRYPT_MODE,tokenKey(false),new GCMParameterSpec(128,Base64.decode(iv,Base64.NO_WRAP)));
+   cipher.updateAAD(base.getBytes(StandardCharsets.UTF_8));
+   String token=new String(cipher.doFinal(Base64.decode(encrypted,Base64.NO_WRAP)),StandardCharsets.UTF_8);
+   if(token.isEmpty())throw new IOException("Prázdný token.");
+   secret.setText(token);
+   output.setText("Připraveno. Nastavení serveru načteno. Připojení ověříš dotazem AI.");
+  }catch(Exception e){secret.setText("");output.setText("Uložený token nelze načíst. Zadej jej znovu a ulož nastavení.");}
  }
  TextView label(String s,int size){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(0xffecfff4);t.setPadding(0,12,0,12);panel.addView(t);return t;}
  EditText field(String hint,String value){EditText e=new EditText(this);e.setHint(hint);e.setText(value);panel.addView(e);return e;}

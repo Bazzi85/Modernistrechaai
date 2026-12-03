@@ -1,25 +1,19 @@
 name: Build APK
-
 on:
   push:
     branches: [main]
   workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v6
-
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.13'
@@ -28,14 +22,17 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/project"
           unzip -o ModerniStrechaAI_0.2_GitHub.zip -d "$RUNNER_TEMP/project"
-
           python3 - <<'PY'
           import pathlib
           import os
           import shutil
+          import re
 
           root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "project"
           repo = pathlib.Path(os.environ["GITHUB_WORKSPACE"])
+          run = int(os.environ["GITHUB_RUN_NUMBER"])
+          attempt = os.environ["GITHUB_RUN_ATTEMPT"]
+          version = f"0.3.{run}.{attempt}"
 
           files = {
               "MainActivity.java": "restoreServerToken()",
@@ -45,40 +42,67 @@ jobs:
           for filename, marker in files.items():
               source = repo / filename
               assert source.is_file(), f"Missing {filename}"
-
               targets = list(root.rglob(filename))
-              assert len(targets) == 1, f"Expected one {filename}"
-
-              assert marker in source.read_text(), f"Update missing in {filename}"
-
+              assert len(targets) == 1
+              assert marker in source.read_text()
               shutil.copyfile(source, targets[0])
+              print(f"Updated {filename}")
 
-              assert source.read_bytes() == targets[0].read_bytes()
+          p = next(root.rglob("MainActivity.java"))
+          s = p.read_text(encoding="utf-8")
+          s, count = re.subn(
+              r'Pracovní asistent • verze 0\.2',
+              f'Pracovní asistent • verze {version}',
+              s
+          )
+          assert count == 1, "Version label missing"
 
-              print(f"Updated {filename} copied successfully")
+          old = '()->rokid.authorize()'
+          new = '()->{Toast.makeText(this,"Zahajuji připojení Rokid",Toast.LENGTH_LONG).show();rokid.authorize();}'
+          assert old in s, "Rokid button missing"
+          s = s.replace(old, new)
 
-          print("Android project updated successfully")
+          old = 'output.setText(s);'
+          new = 'output.setText(s);if(s.startsWith("Rokid:"))Toast.makeText(this,s,Toast.LENGTH_LONG).show();'
+          assert old in s, "Diagnostic output missing"
+          s = s.replace(old, new)
+          p.write_text(s, encoding="utf-8")
+
+          gradle_files = list(root.rglob("app/build.gradle")) + list(root.rglob("app/build.gradle.kts"))
+          assert len(gradle_files) == 1
+          p = gradle_files[0]
+          s = p.read_text()
+          s, c1 = re.subn(
+              r'(versionCode\s*=?\s*)\d+',
+              lambda m: m.group(1) + str(1000 + run),
+              s
+          )
+          s, c2 = re.subn(
+              r'''(versionName\s*=?\s*)["'][^"']+["']''',
+              lambda m: m.group(1) + '"' + version + '"',
+              s
+          )
+          assert c1 == 1 and c2 == 1
+          p.write_text(s)
+          print("APK version:", version)
           PY
 
       - name: Build Android APK
         run: |
           SETTINGS=$(find "$RUNNER_TEMP/project" -name settings.gradle -type f -print -quit)
           test -n "$SETTINGS"
-
           cd "$(dirname "$SETTINGS")"
-
           if [ -f gradlew ]; then
             bash gradlew :app:assembleDebug
           else
             gradle :app:assembleDebug
           fi
-
           mkdir -p "$RUNNER_TEMP/apk"
           cp app/build/outputs/apk/debug/*.apk "$RUNNER_TEMP/apk/"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: ModerniStrechaAI-APK-${{ github.run_number }}-${{ github.run_attempt }}
+          name: ModerniStrechaAI-0.3.${{ github.run_number }}.${{ github.run_attempt }}
           path: ${{ runner.temp }}/apk/*.apk
           if-no-files-found: error

@@ -92,12 +92,23 @@ final class RokidBridge {
    Object result=call(helper,"requestAuthorization",a,arr,AUTH);
    Log.i(TAG,"requestAuthorization returned type="+
     (result==null?"null":result.getClass().getName()));
-   if(result!=null&&result.getClass().getName().equals("kotlin.Pair")){
-    Object code=call(result,"getFirst"),data=call(result,"getSecond");
-    if(code instanceof Integer){
-     authResult((Integer)code,(Intent)data);
+   if(result!=null){
+    Object code=null, data=null;
+    if(result instanceof android.util.Pair){
+     android.util.Pair<?,?> pair=(android.util.Pair<?,?>)result;
+     code=pair.first;
+     data=pair.second;
+    }else if(result.getClass().getName().equals("kotlin.Pair")){
+     code=call(result,"getFirst");
+     data=call(result,"getSecond");
+    }
+    // A null result can indicate that the consent activity is still pending.
+    if(code instanceof Integer&&(data==null||data instanceof Intent)){
+     Log.i(TAG,"Processing immediate authorization result: code="+code+", hasData="+(data!=null));
+     if(authorizing)authResult((Integer)code,(Intent)data);
      return;
     }
+    Log.i(TAG,"No immediate authorization result; waiting for activity callback");
    }
   }catch(Exception e){
    authorizing=false;
@@ -110,6 +121,10 @@ final class RokidBridge {
  }
 
  void authResult(int code,Intent data){
+  if(!authorizing){
+   Log.i(TAG,"Ignoring authorization result without pending request");
+   return;
+  }
   Log.i(TAG,"Authorization activity result: code="+code+", hasData="+(data!=null));
   authorizing=false;
   try{

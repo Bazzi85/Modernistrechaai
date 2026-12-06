@@ -1,111 +1,47 @@
-
 name: Build APK
-
 on:
   push:
     branches: [main]
   workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.13'
-
-      - name: Extract and update Android project
+      - name: Extract Android project and use updated sources
         run: |
           mkdir -p "$RUNNER_TEMP/project"
           unzip -o ModerniStrechaAI_0.2_GitHub.zip -d "$RUNNER_TEMP/project"
           python3 - <<'PY'
-          import pathlib
           import os
+          import pathlib
           import shutil
-          import re
 
           root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "project"
           repo = pathlib.Path(os.environ["GITHUB_WORKSPACE"])
-          run = int(os.environ["GITHUB_RUN_NUMBER"])
-          attempt = os.environ["GITHUB_RUN_ATTEMPT"]
-          version = f"0.3.{run}.{attempt}"
-
-          files = {
+          checks = {
               "MainActivity.java": "restoreServerToken()",
-              "RokidBridge.java": "isRequiredHiRokidInstalled"
+              "RokidBridge.java": "isRequiredHiRokidInstalled",
           }
-
-          for filename, marker in files.items():
-              source = repo / filename
-              assert source.is_file(), f"Missing {filename}"
-              targets = list(root.rglob(filename))
-              assert len(targets) == 1
-              assert marker in source.read_text()
-              shutil.copyfile(source, targets[0])
-              print(f"Updated {filename}")
-
-          manifest_source = repo / "AndroidManifest.xml"
-          manifest_targets = list(root.rglob("app/src/main/AndroidManifest.xml"))
-          assert manifest_source.is_file(), "Missing AndroidManifest.xml"
-          assert len(manifest_targets) == 1, "AndroidManifest.xml target not found"
-          shutil.copyfile(manifest_source, manifest_targets[0])
-          print("Updated AndroidManifest.xml")
-
-          p = next(root.rglob("MainActivity.java"))
-          s = p.read_text(encoding="utf-8")
-
-          s, count = re.subn(
-              r'Pracovní asistent • verze 0\.2',
-              f'Pracovní asistent • verze {version}',
-              s
-          )
-          assert count == 1, "Version label missing"
-
-          old = '()->rokid.authorize()'
-          new = '()->{Toast.makeText(this,"Zahajuji připojení Rokid",Toast.LENGTH_LONG).show();rokid.authorize();}'
-          assert old in s, "Rokid button missing"
-          s = s.replace(old, new)
-
-          old = 'output.setText(s);'
-          new = 'output.setText(s);if(s.startsWith("Rokid:"))Toast.makeText(this,s,Toast.LENGTH_LONG).show();'
-          assert old in s, "Diagnostic output missing"
-          s = s.replace(old, new)
-
-          p.write_text(s, encoding="utf-8")
-
-          gradle_files = list(root.rglob("app/build.gradle")) + list(root.rglob("app/build.gradle.kts"))
-          assert len(gradle_files) == 1
-
-          p = gradle_files[0]
-          s = p.read_text()
-
-          s, c1 = re.subn(
-              r'(versionCode\s*=?\s*)\d+',
-              lambda m: m.group(1) + str(1000 + run),
-              s
-          )
-
-          s, c2 = re.subn(
-              r'''(versionName\s*=?\s*)["'][^"']+["']''',
-              lambda m: m.group(1) + '"' + version + '"',
-              s
-          )
-
-          assert c1 == 1 and c2 == 1
-          p.write_text(s)
-          print("APK version:", version)
+          for name, marker in checks.items():
+              source = repo / name
+              target = root / "app/src/main/java/cz/modernistrecha/ai" / name
+              assert source.is_file(), f"Missing updated {name}"
+              assert target.is_file(), f"Missing target {name}"
+              assert marker in source.read_text(encoding="utf-8"), f"Fix missing: {name}"
+              shutil.copyfile(source, target)
+              assert source.read_bytes() == target.read_bytes()
+              print(f"Updated {name} copied successfully")
           PY
-
       - name: Build Android APK
         run: |
           SETTINGS=$(find "$RUNNER_TEMP/project" -name settings.gradle -type f -print -quit)
@@ -118,10 +54,9 @@ jobs:
           fi
           mkdir -p "$RUNNER_TEMP/apk"
           cp app/build/outputs/apk/debug/*.apk "$RUNNER_TEMP/apk/"
-
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: ModerniStrechaAI-0.3.${{ github.run_number }}.${{ github.run_attempt }}
+          name: ModerniStrechaAI-APK-${{ github.run_number }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/apk/*.apk
           if-no-files-found: error

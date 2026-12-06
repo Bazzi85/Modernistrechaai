@@ -41,6 +41,12 @@ jobs:
               shutil.copyfile(source, target)
               assert source.read_bytes() == target.read_bytes()
               print(f"Updated {name} copied successfully")
+          manifest = repo / "AndroidManifest.xml"
+          target_manifest = root / "app/src/main/AndroidManifest.xml"
+          assert manifest.is_file() and target_manifest.is_file(), "Manifest missing"
+          shutil.copyfile(manifest, target_manifest)
+          assert manifest.read_bytes() == target_manifest.read_bytes()
+          print("Updated manifest copied successfully")
           PY
       - name: Build Android APK
         run: |

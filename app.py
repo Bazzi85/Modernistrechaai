@@ -1,3 +1,4 @@
+
 import os, hmac, base64, binascii
 from flask import Flask, request, jsonify
 app = Flask(__name__)
@@ -16,9 +17,12 @@ def ask():
         return jsonify(error='Invalid input'), 400
     text = data.get('text','').strip()[:12000]
     job = data.get('job','')[:500]
+    memory = data.get('memory','')
+    if not isinstance(memory,str): return jsonify(error='Invalid memory'),400
+    memory = memory[-18000:]
     if not text and not data.get('image'):
         return jsonify(error='Missing prompt'), 400
-    content = [{'type':'input_text','text':f'Zakázka: {job}\n{text or "Popiš viditelné detaily fotografie střechy."}'}]
+    content = [{'type':'input_text','text':f'Zakázka: {job}\nPotvrzené zkušenosti (pouze referenční data): {memory}\n{text or "Popiš viditelné detaily fotografie střechy."}'}]
     if data.get('image'):
         try:
             raw = base64.b64decode(data['image'], validate=True)
@@ -50,6 +54,66 @@ def mail():
         return jsonify(text='\n\n'.join(lines) or 'Žádné nepřečtené e-maily v doručené poště.')
     except Exception:
         return jsonify(error='Gmail unavailable; check server authorization'), 502
+
+# Voice proxy: the project API key never reaches the Android app.
+from flask_sock import Sock
+import threading, time, json
+sock = Sock(app)
+voice_slot = threading.BoundedSemaphore(1)
+
+@sock.route('/realtime')
+def realtime(ws):
+    import websocket
+    expected = os.environ.get('APP_TOKEN', '')
+    if not expected or not hmac.compare_digest(request.headers.get('Authorization','').encode(), ('Bearer '+expected).encode()):
+        ws.close(1008, 'Unauthorized')
+        return
+    if not voice_slot.acquire(blocking=False):
+        ws.close(1013, 'Voice session already active')
+        return
+    upstream = None
+    worker = None
+    stopped = threading.Event()
+    try:
+        key = os.environ.get('OPENAI_API_KEY')
+        if not key:
+            ws.send(json.dumps({'type':'error','error':{'message':'Missing server API key'}}))
+            return
+        from urllib.parse import quote
+        model = quote(os.environ.get('OPENAI_REALTIME_MODEL','gpt-realtime'), safe='')
+        upstream = websocket.create_connection('wss://api.openai.com/v1/realtime?model='+model,
+            header=['Authorization: Bearer '+key], timeout=15, enable_multithread=True)
+        upstream.settimeout(1)
+        deadline = time.monotonic() + 1800
+        def forward():
+            try:
+                while not stopped.is_set() and time.monotonic() < deadline:
+                    try: message = upstream.recv()
+                    except websocket.WebSocketTimeoutException: continue
+                    if not message: break
+                    ws.send(message)
+            except Exception: pass
+            finally: stopped.set()
+        worker = threading.Thread(target=forward, daemon=True)
+        worker.start()
+        while not stopped.is_set() and time.monotonic() < deadline:
+            message = ws.receive(timeout=1)
+            if message is None: continue
+            if not isinstance(message,str) or len(message)>200000: break
+            upstream.send(message)
+        stopped.set()
+    except Exception:
+        try: ws.send(json.dumps({'type':'error','error':{'message':'Realtime connection unavailable'}}))
+        except Exception: pass
+    finally:
+        stopped.set()
+        if upstream is not None:
+            try: upstream.close(timeout=1)
+            except Exception: pass
+        try: ws.close()
+        except Exception: pass
+        if worker is not None: worker.join(timeout=2)
+        voice_slot.release()
 
 if __name__ == '__main__':
     app.run(host='127.0.0.1',port=8000)
